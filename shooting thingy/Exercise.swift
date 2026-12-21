@@ -6,18 +6,24 @@ import CoreGraphics
 
 enum Exercise: String, CaseIterable, Identifiable {
     case pushUps = "Push-ups"
-    case sitUps = "Sit-ups"
     case gunRaises = "Gun Raises"
 
-    var id: String { rawValue }
+    var id: String {
+        rawValue
+    }
 }
 
 class ExerciseTracker: ObservableObject {
 
-    @Published var selectedExercise: Exercise = .pushUps
+    @Published private(set) var selectedExercise: Exercise = .pushUps
     @Published private(set) var repetitions = 0
     @Published private(set) var status = "Waiting for body..."
     @Published private(set) var secondsRemaining = 30
+    @Published private(set) var isComplete = false
+
+    private var pushUpTarget = 1
+    private var gunRaiseTarget = 1
+    private var sessionStarted = false
 
     private enum MovementState {
         case waiting
@@ -31,22 +37,42 @@ class ExerciseTracker: ObservableObject {
 
     private let holdDuration: TimeInterval = 30
 
-    // MARK: - Main processing function
+    // MARK: - Start Session
+
+    func startSession(
+        pushUpTarget: Int,
+        gunRaiseTarget: Int
+    ) {
+        guard !sessionStarted else { return }
+
+        self.pushUpTarget = max(1, pushUpTarget)
+        self.gunRaiseTarget = max(1, gunRaiseTarget)
+
+        sessionStarted = true
+        selectedExercise = .pushUps
+        repetitions = 0
+        isComplete = false
+        resetMovement()
+        status = "Waiting for body..."
+    }
+
+    // MARK: - Main Processing
 
     func process(
         joints: [VNHumanBodyPoseObservation.JointName: CGPoint]
     ) {
+
+        guard !isComplete else { return }
+
         guard !joints.isEmpty else {
             status = "Looking for body..."
             return
         }
 
         switch selectedExercise {
+
         case .pushUps:
             processPushUp(joints)
-
-        case .sitUps:
-            processSitUp(joints)
 
         case .gunRaises:
             processGunRaise(joints)
@@ -58,9 +84,11 @@ class ExerciseTracker: ObservableObject {
     private func processPushUp(
         _ joints: [VNHumanBodyPoseObservation.JointName: CGPoint]
     ) {
+
         guard let shoulder = joints[.leftShoulder],
               let elbow = joints[.leftElbow],
               let wrist = joints[.leftWrist] else {
+
             status = "Turn sideways to the camera"
             return
         }
@@ -74,78 +102,56 @@ class ExerciseTracker: ObservableObject {
         switch movementState {
 
         case .waiting:
+
             if angle > 150 {
                 movementState = .lowered
                 status = "Ready"
             }
 
         case .lowered:
+
             if angle < 95 {
                 movementState = .holding
                 status = "Push-up down"
             }
 
         case .holding:
+
             if angle > 150 {
+
                 repetitions += 1
-                movementState = .lowered
-                status = "Push-up completed!"
+
+                if repetitions >= pushUpTarget {
+                    moveToGunRaises()
+                } else {
+                    movementState = .lowered
+                    status = "Push-up completed!"
+                }
             }
 
-        default:
+        case .holdComplete:
             movementState = .waiting
         }
     }
 
-    // MARK: - Sit-ups
+    // MARK: - Move to Gun Raises
 
-    private func processSitUp(
-        _ joints: [VNHumanBodyPoseObservation.JointName: CGPoint]
-    ) {
-        guard let shoulder = joints[.leftShoulder],
-              let hip = joints[.leftHip],
-              let knee = joints[.leftKnee] else {
-            status = "Turn sideways to the camera"
-            return
-        }
+    private func moveToGunRaises() {
 
-        let angle = calculateAngle(
-            shoulder,
-            hip,
-            knee
-        )
+        selectedExercise = .gunRaises
+        repetitions = 0
 
-        switch movementState {
+        resetMovement()
 
-        case .waiting:
-            if angle > 145 {
-                movementState = .lowered
-                status = "Ready"
-            }
-
-        case .lowered:
-            if angle < 105 {
-                movementState = .holding
-                status = "Sitting up"
-            }
-
-        case .holding:
-            if angle > 145 {
-                repetitions += 1
-                movementState = .lowered
-                status = "Sit-up completed!"
-            }
-
-        default:
-            movementState = .waiting
-        }
+        status = "Push-ups complete! Begin gun raises."
     }
 
-    // MARK: - Gun raises
+    // MARK: - Gun Raises
 
     private func processGunRaise(
         _ joints: [VNHumanBodyPoseObservation.JointName: CGPoint]
     ) {
+
         let leftRaised = isArmRaised(
             shoulder: joints[.leftShoulder],
             elbow: joints[.leftElbow],
@@ -158,12 +164,12 @@ class ExerciseTracker: ObservableObject {
             wrist: joints[.rightWrist]
         )
 
-        // Either arm can trigger the detection.
         let armsRaised = leftRaised || rightRaised
 
         switch movementState {
 
         case .waiting:
+
             if armsRaised {
                 movementState = .holding
                 holdStart = Date()
@@ -174,6 +180,7 @@ class ExerciseTracker: ObservableObject {
             }
 
         case .holding:
+
             guard let start = holdStart else {
                 resetMovement()
                 return
@@ -187,18 +194,28 @@ class ExerciseTracker: ObservableObject {
             )
 
             if elapsed >= holdDuration {
+
                 movementState = .holdComplete
                 status = "30 seconds completed! Lower your arm."
+
             } else if !armsRaised {
+
                 resetMovement()
                 status = "Hold interrupted. Try again."
             }
 
         case .holdComplete:
+
             if !armsRaised {
+
                 repetitions += 1
                 resetMovement()
-                status = "Gun raise completed!"
+
+                if repetitions >= gunRaiseTarget {
+                    completeSession()
+                } else {
+                    status = "Gun raise completed!"
+                }
             }
 
         case .lowered:
@@ -206,7 +223,16 @@ class ExerciseTracker: ObservableObject {
         }
     }
 
-    // MARK: - Arm detection
+    // MARK: - Complete Session
+
+    private func completeSession() {
+
+        isComplete = true
+        status = "All exercises completed!"
+        secondsRemaining = 0
+    }
+
+    // MARK: - Arm Detection
 
     private func isArmRaised(
         shoulder: CGPoint?,
@@ -226,16 +252,14 @@ class ExerciseTracker: ObservableObject {
             wrist
         )
 
-        // Vision coordinates have their origin at the bottom.
         let verticalDifference = wrist.y - shoulder.y
 
-        // Arm should be relatively straight and near shoulder height.
         return angle > 145 &&
                verticalDifference > -0.12 &&
                verticalDifference < 0.18
     }
 
-    // MARK: - Angle calculation
+    // MARK: - Angle Calculation
 
     private func calculateAngle(
         _ a: CGPoint,
@@ -260,17 +284,11 @@ class ExerciseTracker: ObservableObject {
         return degrees
     }
 
-    // MARK: - Reset
+    // MARK: - Reset Movement
 
     private func resetMovement() {
         movementState = .waiting
         holdStart = nil
         secondsRemaining = 30
-    }
-
-    func reset() {
-        repetitions = 0
-        resetMovement()
-        status = "Waiting for body..."
     }
 }
